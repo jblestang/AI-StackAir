@@ -1,0 +1,16 @@
+[package]
+name = "aero-stack"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Production & Cyber Ready Aeronautical Protocol Stack (LLC, CLNP, ES-IS, COTP) with zero-copy parsing and HiCuts filtering."
+
+[features]
+default = ["alloc"]
+alloc = []
+std = ["alloc"]
+
+[dependencies]
+
+[dev-dependencies]

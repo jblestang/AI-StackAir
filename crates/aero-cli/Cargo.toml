@@ -1,0 +1,22 @@
+[package]
+name = "aero-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "CLI rule management tool (aero-tables) for aeronautical protocol filtering layers."
+
+[features]
+default = ["std"]
+std = ["aero-stack/std", "dep:clap", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+aero-stack = { path = "../aero-stack", default-features = false, features = ["alloc"] }
+clap = { version = "4.4", features = ["derive"], optional = true }
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
+
+[[bin]]
+name = "aero-tables"
+path = "src/main.rs"
+required-features = ["std"]

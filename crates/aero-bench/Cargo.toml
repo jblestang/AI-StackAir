@@ -1,0 +1,25 @@
+[package]
+name = "aero-bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Benchmarking suite comparing HiCuts classification vs. Linear Filtering and evaluating zero-copy parsing throughput."
+
+[features]
+default = ["std"]
+std = ["aero-stack/std", "dep:criterion"]
+
+[dependencies]
+aero-stack = { path = "../aero-stack", default-features = false, features = ["alloc"] }
+criterion = { version = "0.5", optional = true }
+
+[[bench]]
+name = "hicuts_vs_linear"
+harness = false
+required-features = ["std"]
+
+[[bin]]
+name = "aero-bench-cli"
+path = "src/main.rs"
+required-features = ["std"]

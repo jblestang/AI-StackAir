@@ -1,0 +1,21 @@
+[package]
+name = "aero-injector"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Legitimate Frame Injector and Illegitimate Cyber Fuzzer for LLC, CLNP, ES-IS, and COTP layers."
+
+[features]
+default = ["std"]
+std = ["aero-stack/std", "dep:clap", "dep:rand"]
+
+[dependencies]
+aero-stack = { path = "../aero-stack", default-features = false, features = ["alloc"] }
+clap = { version = "4.4", features = ["derive"], optional = true }
+rand = { version = "0.8", optional = true }
+
+[[bin]]
+name = "aero-injector"
+path = "src/main.rs"
+required-features = ["std"]
