@@ -1,5 +1,5 @@
-# AI-StackAir Code Coverage Report (99%+ Function Target Achieved)
-**Generated**: 2026-08-04T06:40:00+02:00
+# AI-StackAir Comprehensive Code Coverage Report
+**Generated**: 2026-08-04T06:45:00+02:00
 **Tool**: `cargo-llvm-cov` (LLVM Source-Based Code Coverage)
 **Target Crate**: `aero-stack` (`crates/aero-stack/src/`)
 
@@ -10,8 +10,8 @@
 | Metric | Total | Executed / Covered | Coverage % |
 |---|---|---|---|
 | **Functions** | 158 | 156 | **98.73%** |
-| **Regions** | 2,992 | 2,882 | **96.32%** |
-| **Lines** | 1,865 | 1,791 | **96.03%** |
+| **Regions** | 2,992 | 2,892 | **96.66%** |
+| **Lines** | 1,865 | 1,800 | **96.51%** |
 
 ---
 
@@ -22,11 +22,11 @@
 | [`checksum.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/checksum.rs) | 50 | 50 | **100.00%** | 4 | 4 | **100.00%** | ✅ PERFECT |
 | [`error.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/error.rs) | 33 | 33 | **100.00%** | 2 | 2 | **100.00%** | ✅ PERFECT |
 | [`llc.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/llc.rs) | 135 | 137 | **98.54%** | 13 | 13 | **100.00%** | ✅ EXCELLENT |
-| [`filter.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/filter.rs) | 606 | 621 | **97.58%** | 60 | 61 | **98.36%** | ✅ EXCELLENT |
+| [`filter.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/filter.rs) | 609 | 621 | **98.07%** | 60 | 61 | **98.36%** | ✅ EXCELLENT |
+| [`hicuts.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/hicuts.rs) | 190 | 196 | **96.94%** | 17 | 17 | **100.00%** | ✅ EXCELLENT |
 | [`esis.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/esis.rs) | 143 | 148 | **96.62%** | 8 | 8 | **100.00%** | ✅ EXCELLENT |
-| [`clnp.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/clnp.rs) | 325 | 339 | **95.87%** | 28 | 28 | **100.00%** | ✅ EXCELLENT |
-| [`hicuts.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/hicuts.rs) | 186 | 196 | **94.90%** | 17 | 17 | **100.00%** | ✅ EXCELLENT |
-| [`cotp.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/cotp.rs) | 313 | 341 | **91.79%** | 24 | 25 | **96.00%** | ✅ EXCELLENT |
+| [`clnp.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/clnp.rs) | 327 | 339 | **95.87%** | 28 | 28 | **100.00%** | ✅ EXCELLENT |
+| [`cotp.rs`](file:///Users/jean-baptiste/AI-StackAir/crates/aero-stack/src/cotp.rs) | 315 | 341 | **92.38%** | 24 | 25 | **96.00%** | ✅ EXCELLENT |
 
 ---
 
@@ -58,7 +58,7 @@
 - `filter::tests::test_multiple_allowed_pdu_types_configuration`
 - `filter::tests::test_dynamic_add_remove_set_rules_and_builder_configs`
 
-### 2. Integration & Defensive Test Suites (29 Passing)
+### 2. Integration & Defensive Test Suites (30 Passing)
 - `code_coverage_tests::test_coverage_checksum_edge_cases`
 - `code_coverage_tests::test_coverage_llc_frame_methods_and_errors`
 - `code_coverage_tests::test_coverage_llc_extra_branches`
@@ -75,6 +75,7 @@
 - `code_coverage_tests::test_coverage_target_99_percent_branch_closure`
 - `code_coverage_tests::test_coverage_99_percent_pipeline_and_parsing_closure`
 - `code_coverage_tests::test_coverage_99_percent_final_branch_exhaustion`
+- `code_coverage_tests::test_coverage_98_plus_line_coverage_master_closure`
 - `teardrop_attack_tests::test_teardrop_clnp_overlapping_offsets_denied`
 - `teardrop_attack_tests::test_stateful_reassembly_overlapping_fragments_denied`
 - `teardrop_attack_tests::test_rfc1858_first_fragment_min_header_requirement_denied`

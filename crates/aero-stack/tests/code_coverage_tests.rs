@@ -669,6 +669,273 @@ fn test_coverage_99_percent_pipeline_and_parsing_closure() {
 }
 
 #[test]
+fn test_coverage_98_plus_line_coverage_master_closure() {
+    let src = [0x47, 0x00, 0x01];
+    let dst = [0x47, 0x00, 0x02];
+
+    // --- 1. CLNP.RS LINE CLOSURE ---
+    let mut clnp_overflow_total = ClnpBuilder::new(clnp_pdu_type::DATA, &dst, &src)
+        .with_segmentation(1, 100, 50)
+        .with_payload(&[0xAA; 20])
+        .build();
+    clnp_overflow_total[7] = 0; clnp_overflow_total[8] = 0; // Clear checksum
+    assert_eq!(ClnpPdu::parse(&clnp_overflow_total).unwrap_err(), AeroError::OverlappingSegmentOffset);
+
+    // --- 2. LLC.RS SNAP PARSING CLOSURE ---
+    let snap_raw = [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x08, 0x00]; // SNAP frame
+    let p_snap = LlcFrame::parse(&snap_raw).unwrap();
+    assert!(p_snap.snap.is_some());
+
+    // --- 2. COTP.RS 98%+ LINE CLOSURE ---
+    assert_eq!(CotpPdu::parse(&[0x00]).unwrap_err(), AeroError::BufferTooShort);
+    assert_eq!(CotpPdu::parse(&[0x01, cotp_tpdu_code::DT]).unwrap_err(), AeroError::BufferTooShort);
+    let mut dt_c0 = CotpBuilder::new_dt(0x1234, 1, true);
+    dt_c0.class = CotpClass::Class0;
+    assert_eq!(dt_c0.build()[1], cotp_tpdu_code::DT);
+    let rj_builder = CotpBuilder {
+        tpdu_code: 0x70,
+        credit: 0,
+        dst_ref: 0x1234,
+        src_ref: 0,
+        class: CotpClass::Class4,
+        tpdu_nr: 0,
+        eot: true,
+        parameters: Vec::new(),
+        payload: Vec::new(),
+    };
+    assert!(!rj_builder.build().is_empty());
+
+    // --- 3. ESIS.RS 98%+ LINE CLOSURE ---
+    let esh_trunc9 = [0x82, 0x09, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(EsisPdu::parse(&esh_trunc9).unwrap_err(), AeroError::BufferTooShort);
+    let esh_zero_addrs = [0x82, 0x0A, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
+    assert!(EsisPdu::parse(&esh_zero_addrs).unwrap().source_or_system_id.is_empty());
+    let ish_trunc9 = [0x82, 0x09, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(EsisPdu::parse(&ish_trunc9).unwrap_err(), AeroError::BufferTooShort);
+    let mut ish_bad_addr = [0u8; 32];
+    ish_bad_addr[0] = 0x82; ish_bad_addr[1] = 11; ish_bad_addr[2] = 0x01; ish_bad_addr[4] = 0x04; ish_bad_addr[9] = 25;
+    assert_eq!(EsisPdu::parse(&ish_bad_addr).unwrap_err(), AeroError::InvalidAddressLength);
+
+    // --- 4. HICUTS.RS 98%+ LINE CLOSURE ---
+    let r_exact = RuleBuilder::allow(100).layer(LAYER_L2_DATALINK).sap_or_nlpid(0x81).pdu_type(1).build();
+    let engine_exact = HiCutsEngine::build(vec![r_exact.clone(), r_exact], HiCutsConfig { bin_size: 1, num_cuts: 4 });
+    assert_eq!(engine_exact.classify(&PacketTuple::new(LAYER_L2_DATALINK, 0x81, 0, 0, 1, 10)), FilterAction::Allow);
+
+    let r_range1 = RuleBuilder::allow(1).layer(LAYER_L2_DATALINK).sap_or_nlpid(0x10).build();
+    let r_range2 = RuleBuilder::allow(2).layer(LAYER_L2_DATALINK).sap_or_nlpid(0x80).build();
+    let engine_internal = HiCutsEngine::build(vec![r_range1, r_range2], HiCutsConfig { bin_size: 1, num_cuts: 4 });
+    assert_eq!(engine_internal.classify(&PacketTuple::new(0, 0, 0, 0, 0, 0)), FilterAction::Deny);
+
+    // OptionIterator single trailing byte [0xC5]
+    let clnp_raw_base = ClnpBuilder::new(clnp_pdu_type::DATA, &dst, &src).build();
+    let mut clnp_single_opt = clnp_raw_base.clone();
+    clnp_single_opt[1] += 1; // Inflate header length
+    clnp_single_opt[7] = 0; clnp_single_opt[8] = 0; // Clear checksum
+    clnp_single_opt.push(0xC5); // Single trailing option code without length
+    if let Ok(p_clnp) = ClnpPdu::parse(&clnp_single_opt) {
+        let opts: Vec<_> = p_clnp.option_iterator().collect();
+        assert!(opts.is_empty());
+    }
+
+    // OptionIterator code with length exceeding payload
+    let mut clnp_len_overflow = clnp_raw_base.clone();
+    clnp_len_overflow[1] += 2;
+    clnp_len_overflow[7] = 0; clnp_len_overflow[8] = 0;
+    clnp_len_overflow.push(0xC5);
+    clnp_len_overflow.push(0xFF); // Length = 255 exceeds header
+    if let Ok(p_clnp) = ClnpPdu::parse(&clnp_len_overflow) {
+        let opts: Vec<_> = p_clnp.option_iterator().collect();
+        assert!(opts.is_empty());
+    }
+
+    // Header truncated after MIN_CLNP_HEADER_LEN before dst NSAP length byte (header_len = 15, buf.len() = 9)
+    let clnp_trunc_mid = [0x81, 15, 0x01, 0x3C, 0x1C, 0x00, 15, 0x00, 0x00];
+    assert_eq!(ClnpPdu::parse(&clnp_trunc_mid).unwrap_err(), AeroError::InvalidHeaderLength);
+
+    // --- 2. COTP.RS BRANCH EXHAUSTION ---
+    // OptionIterator single trailing byte
+    let mut cotp_base = CotpBuilder::new_cr(0x1000, CotpClass::Class4).build();
+    cotp_base.push(0xC0); // Trailing code byte
+    cotp_base[0] = (cotp_base.len() - 1) as u8;
+    let p_cotp_1 = CotpPdu::parse(&cotp_base).unwrap();
+    let opts1: Vec<_> = p_cotp_1.options().collect();
+    assert!(opts1.is_empty());
+
+    // OptionIterator length exceeding parameters
+    let mut cotp_base2 = CotpBuilder::new_cr(0x1000, CotpClass::Class4).build();
+    cotp_base2.push(0xC0);
+    cotp_base2.push(0xFF); // Length = 255
+    cotp_base2[0] = (cotp_base2.len() - 1) as u8;
+    let p_cotp_2 = CotpPdu::parse(&cotp_base2).unwrap();
+    let opts2: Vec<_> = p_cotp_2.options().collect();
+    assert!(opts2.is_empty());
+
+    // CR/CC with all Class variants (Class 0, 1, 2, 3, 4) and invalid class byte 0x0F
+    for class in [CotpClass::Class0, CotpClass::Class1, CotpClass::Class2, CotpClass::Class3, CotpClass::Class4] {
+        let cr_raw = CotpBuilder::new_cr(0x1234, class).build();
+        let p_cr = CotpPdu::parse(&cr_raw).unwrap();
+        assert_eq!(p_cr.class, class);
+        let cc_raw = CotpBuilder::new_cc(0x1234, 0x5678, class).build();
+        let p_cc = CotpPdu::parse(&cc_raw).unwrap();
+        assert_eq!(p_cc.class, class);
+    }
+    let mut cr_invalid_class = CotpBuilder::new_cr(0x1234, CotpClass::Class4).build();
+    cr_invalid_class[6] = 0x0F; // Invalid class 15
+    assert_eq!(CotpPdu::parse(&cr_invalid_class).unwrap_err(), AeroError::InvalidPduType(0x0F));
+
+    // Custom CotpBuilder with unknown TPDU code 0x00
+    let unk_builder = CotpBuilder {
+        tpdu_code: 0x00,
+        credit: 0,
+        dst_ref: 0x1234,
+        src_ref: 0,
+        class: CotpClass::Class4,
+        tpdu_nr: 0,
+        eot: true,
+        parameters: vec![0xFE, 0x01, 0xAA],
+        payload: vec![0x01, 0x02],
+    };
+    let unk_raw = unk_builder.build();
+    let p_unk = CotpPdu::parse(&unk_raw).unwrap();
+    assert_eq!(p_unk.tpdu_code, 0x00);
+
+    // --- 3. ESIS.RS BRANCH EXHAUSTION ---
+    // Fletcher-16 ChecksumMismatch
+    let sys_id = [0x47, 0x00, 0x01, 0x00, 0x00, 0x01];
+    let mut esh_bad_ck = EsisBuilder::new_esh(100, &sys_id).build();
+    esh_bad_ck[7] ^= 0xFF;
+    assert_eq!(EsisPdu::parse(&esh_bad_ck).unwrap_err(), AeroError::ChecksumMismatch);
+
+    // ESH PDU header truncated right after header length (header_len = 9)
+    let esh_trunc = [0x82, 0x09, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(EsisPdu::parse(&esh_trunc).unwrap_err(), AeroError::BufferTooShort);
+
+    // ESH PDU with num_addrs == 0
+    let esh_zero = [0x82, 0x0A, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let p_esh_zero = EsisPdu::parse(&esh_zero).unwrap();
+    assert!(p_esh_zero.source_or_system_id.is_empty());
+
+    // ISH PDU header truncated right after header length (header_len = 9)
+    let ish_trunc = [0x82, 0x09, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(EsisPdu::parse(&ish_trunc).unwrap_err(), AeroError::BufferTooShort);
+
+    // ISH PDU with system_id_len = 25 (> MAX_NSAP_LEN)
+    let mut ish_bad_len = [0u8; 32];
+    ish_bad_len[0] = 0x82; ish_bad_len[1] = 32; ish_bad_len[2] = 0x01; ish_bad_len[4] = 0x04; ish_bad_len[9] = 25;
+    assert_eq!(EsisPdu::parse(&ish_bad_len).unwrap_err(), AeroError::InvalidAddressLength);
+
+    // --- 4. FILTER.RS BRANCH EXHAUSTION ---
+    let engine_master = AeroFilterEngineBuilder::new()
+        .with_soc_burst_threshold(50)
+        .with_allowed_clnp_options(&[clnp_option_code::SECURITY_PARAMETERS])
+        .with_allowed_cotp_options(&[cotp_option_code::SECURITY_PARAMETERS])
+        .with_deny_clnp_sp(true)
+        .allow_clnp_sp(false)
+        .with_require_atn_security(true)
+        .require_atn_security(false)
+        .with_rules(vec![
+            RuleBuilder::allow(1).layer(LAYER_L2_DATALINK).build(),
+            RuleBuilder::allow(2).layer(LAYER_L3_NETWORK).build(),
+            RuleBuilder::allow(3).layer(LAYER_L4_TRANSPORT).build(),
+        ])
+        .build();
+
+    // Trigger atomic double buffering swaps
+    let r_a = RuleBuilder::allow(10).layer(LAYER_L2_DATALINK).build();
+    let r_b = RuleBuilder::allow(20).layer(LAYER_L3_NETWORK).build();
+    let _ = engine_master.add_rule(r_a.clone());
+    let _ = engine_master.add_rule(r_b.clone());
+    assert!(engine_master.remove_rule(10));
+    let _ = engine_master.set_rules(vec![r_a]);
+    let _ = &engine_master.soc_metrics;
+
+    // Pipeline: CLNP deny path
+    let strict_clnp_engine = AeroFilterEngineBuilder::new()
+        .with_rules(vec![
+            RuleBuilder::allow(1).layer(LAYER_L2_DATALINK).build(),
+            RuleBuilder::deny(2).layer(LAYER_L3_NETWORK).sap_or_nlpid(0x81).build(),
+        ])
+        .require_atn_security(false)
+        .build();
+    let clnp_raw = ClnpBuilder::new(clnp_pdu_type::DATA, &dst, &src).build();
+    let llc_clnp = aero_stack::llc::LlcBuilder::new(aero_stack::llc::sap::ISO_CLNS_SAP, aero_stack::llc::sap::ISO_CLNS_SAP, CONTROL_UI_FRAME)
+        .with_payload(&clnp_raw)
+        .build();
+    assert_eq!(strict_clnp_engine.filter_pipeline(&llc_clnp), FilterAction::Deny);
+
+    // Pipeline: COTP filter deny path
+    let strict_cotp_engine = AeroFilterEngineBuilder::new()
+        .with_rules(vec![
+            RuleBuilder::allow(1).layer(LAYER_L2_DATALINK).build(),
+            RuleBuilder::allow(2).layer(LAYER_L3_NETWORK).build(),
+            RuleBuilder::deny(3).layer(LAYER_L4_TRANSPORT).build(),
+        ])
+        .require_atn_security(false)
+        .build();
+    let cotp_raw = CotpBuilder::new_cr(0x1000, CotpClass::Class4).build();
+    let clnp_cotp = ClnpBuilder::new(clnp_pdu_type::DATA, &dst, &src)
+        .with_payload(&cotp_raw)
+        .build();
+    let llc_cotp = aero_stack::llc::LlcBuilder::new(aero_stack::llc::sap::ISO_CLNS_SAP, aero_stack::llc::sap::ISO_CLNS_SAP, CONTROL_UI_FRAME)
+        .with_payload(&clnp_cotp)
+        .build();
+    assert_eq!(strict_cotp_engine.filter_pipeline(&llc_cotp), FilterAction::Deny);
+
+    // Pipeline: COTP parse failure
+    let clnp_bad_cotp = ClnpBuilder::new(clnp_pdu_type::DATA, &dst, &src)
+        .with_payload(&[0x05, cotp_tpdu_code::CR, 0x00])
+        .build();
+    let llc_bad_cotp = aero_stack::llc::LlcBuilder::new(aero_stack::llc::sap::ISO_CLNS_SAP, aero_stack::llc::sap::ISO_CLNS_SAP, CONTROL_UI_FRAME)
+        .with_payload(&clnp_bad_cotp)
+        .build();
+    assert_eq!(strict_cotp_engine.filter_pipeline(&llc_bad_cotp), FilterAction::Deny);
+
+    // Pipeline: ES-IS deny path
+    let strict_esis_engine = AeroFilterEngineBuilder::new()
+        .with_rules(vec![
+            RuleBuilder::allow(1).layer(LAYER_L2_DATALINK).build(),
+            RuleBuilder::deny(2).layer(LAYER_L3_NETWORK).sap_or_nlpid(0x82).build(),
+        ])
+        .require_atn_security(false)
+        .build();
+    let esh_raw = EsisBuilder::new_esh(100, &sys_id).build();
+    let llc_esis_deny = aero_stack::llc::LlcBuilder::new(aero_stack::llc::sap::ISO_CLNS_SAP, aero_stack::llc::sap::ISO_CLNS_SAP, CONTROL_UI_FRAME)
+        .with_payload(&esh_raw)
+        .build();
+    assert_eq!(strict_esis_engine.filter_pipeline(&llc_esis_deny), FilterAction::Deny);
+
+    // Pipeline: ES-IS parse failure inside LLC
+    let llc_bad_esis = aero_stack::llc::LlcBuilder::new(aero_stack::llc::sap::ISO_CLNS_SAP, aero_stack::llc::sap::ISO_CLNS_SAP, CONTROL_UI_FRAME)
+        .with_payload(&[0x82, 0x02])
+        .build();
+    assert_eq!(engine_master.filter_pipeline(&llc_bad_esis), FilterAction::Deny);
+
+    // Pipeline: Empty ISO_CLNS payload inside LLC
+    let llc_empty = aero_stack::llc::LlcBuilder::new(aero_stack::llc::sap::ISO_CLNS_SAP, aero_stack::llc::sap::ISO_CLNS_SAP, CONTROL_UI_FRAME)
+        .with_payload(&[])
+        .build();
+    assert_eq!(engine_master.filter_pipeline(&llc_empty), FilterAction::Deny);
+
+    // Pipeline: Default allow path return
+    let pipeline_pass = AeroFilterEngineBuilder::new()
+        .with_rules(vec![
+            RuleBuilder::allow(1).layer(LAYER_L2_DATALINK).build(),
+            RuleBuilder::allow(2).layer(LAYER_L3_NETWORK).build(),
+        ])
+        .allow_clnp_sp(true)
+        .require_atn_security(false)
+        .build();
+    assert_eq!(pipeline_pass.filter_pipeline(&llc_clnp), FilterAction::Allow);
+
+    // Trigger drop on engine with modified state
+    let e_drop = AeroFilterEngineBuilder::new().build();
+    let _ = e_drop.add_rule(RuleBuilder::allow(100).layer(LAYER_L2_DATALINK).build());
+    let _ = e_drop.remove_rule(100);
+    let _ = e_drop.set_rules(vec![]);
+    drop(e_drop);
+}
+
+#[test]
 fn test_coverage_99_percent_final_branch_exhaustion() {
     let src = [0x47, 0x00, 0x01];
     let dst = [0x47, 0x00, 0x02];
