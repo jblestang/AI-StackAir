@@ -43,17 +43,18 @@ pub const OFFSET_SEGMENT_LEN: usize = 5;
 /// Byte offset of Checksum in CLNP header (7).
 pub const OFFSET_CHECKSUM: usize = 7;
 
-/// Bitmask for Segmentation Permitted (SP) flag in header byte 4 (0x40).
-pub const FLAG_SP_MASK: u8 = 0x40;
+/// Bitmask for Segmentation Permitted (SP) flag in header byte 4 (0x80).
+pub const FLAG_SP_MASK: u8 = 0x80;
 
-/// Bitmask for More Segments (MS) flag in header byte 4 (0x20).
-pub const FLAG_MS_MASK: u8 = 0x20;
+/// Bitmask for More Segments (MS) flag in header byte 4 (0x40).
+pub const FLAG_MS_MASK: u8 = 0x40;
 
-/// Bitmask for Error Report (ER) flag in header byte 4 (0x10).
-pub const FLAG_ER_MASK: u8 = 0x10;
+/// Bitmask for Error Report (ER) flag in header byte 4 (0x20).
+pub const FLAG_ER_MASK: u8 = 0x20;
 
 /// Bitmask for extracting PDU Type Code from header byte 4 (0x1F).
 pub const PDU_TYPE_MASK: u8 = 0x1F;
+
 
 /// Fixed byte length of the CLNP segmentation header part (DUID, Offset, Total Length).
 pub const SEGMENTATION_HEADER_LEN: usize = 6;
@@ -64,7 +65,12 @@ pub mod pdu_type {
     pub const DATA: u8 = 0x1C;
     /// Error Report PDU Type Code (1 / 0x01).
     pub const ERROR_REPORT: u8 = 0x01;
+    /// Echo Request PDU Type Code (30 / 0x1E).
+    pub const ECHO_REQUEST: u8 = 0x1E;
+    /// Echo Response PDU Type Code (31 / 0x1F).
+    pub const ECHO_RESPONSE: u8 = 0x1F;
 }
+
 
 /// Standard ISO 8473 CLNP Parameter Option Codes.
 pub mod option_code {
@@ -251,27 +257,36 @@ impl<'a> ClnpPdu<'a> {
     /// Parses a CLNP PDU zero-copy from a raw slice.
     pub fn parse(buf: &'a [u8]) -> Result<Self, AeroError> {
         if buf.len() < MIN_CLNP_HEADER_LEN {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
 
         let nlpid = buf[OFFSET_NLPID];
         if nlpid != CLNP_NLPID {
-            return Err(AeroError::InvalidProtocolId(nlpid));
+            return Err(AeroError::InvalidProtocolId { id: nlpid, payload: buf.to_vec() });
         }
 
         let header_length = buf[OFFSET_HEADER_LEN];
         if (header_length as usize) < MIN_CLNP_HEADER_LEN || (header_length as usize) > buf.len() {
-            return Err(AeroError::InvalidHeaderLength);
+            return Err(AeroError::InvalidHeaderLength { payload: buf.to_vec() });
         }
 
         let version = buf[OFFSET_VERSION];
         if version != CLNP_VERSION {
-            return Err(AeroError::InvalidProtocolId(version));
+            return Err(AeroError::InvalidProtocolId { id: version, payload: buf.to_vec() });
         }
 
         let lifetime = buf[3];
         let flags_byte = buf[OFFSET_FLAGS];
         let pdu_type = flags_byte & PDU_TYPE_MASK;
+
+        let is_valid_pdu_type = matches!(
+            pdu_type,
+            pdu_type::DATA | pdu_type::ERROR_REPORT | pdu_type::ECHO_REQUEST | pdu_type::ECHO_RESPONSE
+        );
+        if !is_valid_pdu_type {
+            return Err(AeroError::InvalidPduType { pdu_type, payload: buf.to_vec() });
+        }
+
         let segment_length = u16::from_be_bytes([buf[OFFSET_SEGMENT_LEN], buf[OFFSET_SEGMENT_LEN + 1]]);
         let checksum = u16::from_be_bytes([buf[OFFSET_CHECKSUM], buf[OFFSET_CHECKSUM + 1]]);
 
@@ -279,45 +294,45 @@ impl<'a> ClnpPdu<'a> {
 
         // Verify checksum if not 0x0000
         if checksum != 0 && !verify_fletcher16(header_bytes) {
-            return Err(AeroError::ChecksumMismatch);
+            return Err(AeroError::ChecksumMismatch { payload: buf.to_vec() });
         }
 
         let mut offset = MIN_CLNP_HEADER_LEN;
 
         // Destination NSAP
         if offset >= header_bytes.len() {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
         let dst_len = header_bytes[offset] as usize;
         offset += 1;
         if dst_len > MAX_NSAP_LEN || offset + dst_len > header_bytes.len() {
-            return Err(AeroError::InvalidAddressLength);
+            return Err(AeroError::InvalidAddressLength { payload: buf.to_vec() });
         }
         let dst_nsap = NsapAddress(&header_bytes[offset..offset + dst_len]);
         offset += dst_len;
 
         // Source NSAP
         if offset >= header_bytes.len() {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
         let src_len = header_bytes[offset] as usize;
         offset += 1;
         if src_len > MAX_NSAP_LEN || offset + src_len > header_bytes.len() {
-            return Err(AeroError::InvalidAddressLength);
+            return Err(AeroError::InvalidAddressLength { payload: buf.to_vec() });
         }
         let src_nsap = NsapAddress(&header_bytes[offset..offset + src_len]);
         offset += src_len;
 
         // Teardrop Counter-Measure: Segment length must be at least as large as header length
         if (segment_length as usize) < (header_length as usize) {
-            return Err(AeroError::InvalidHeaderLength);
+            return Err(AeroError::InvalidHeaderLength { payload: buf.to_vec() });
         }
 
         // Segmentation Part
         let sp_flag = (flags_byte & FLAG_SP_MASK) != 0;
         let segmentation = if sp_flag {
             if offset + SEGMENTATION_HEADER_LEN > header_bytes.len() {
-                return Err(AeroError::BufferTooShort);
+                return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
             }
             let duid = u16::from_be_bytes([header_bytes[offset], header_bytes[offset + 1]]);
             let segment_offset = u16::from_be_bytes([header_bytes[offset + 2], header_bytes[offset + 3]]);
@@ -326,27 +341,27 @@ impl<'a> ClnpPdu<'a> {
 
             // Teardrop Counter-Measure 1: Segment offset must not exceed total_length
             if segment_offset >= total_length && total_length > 0 {
-                return Err(AeroError::OverlappingSegmentOffset);
+                return Err(AeroError::OverlappingSegmentOffset { payload: buf.to_vec() });
             }
 
             // Teardrop Counter-Measure 2: Segment offset + payload_len must not overflow or exceed total_length
             let payload_in_segment = segment_length.saturating_sub(header_length as u16);
             if let Some(end_offset) = segment_offset.checked_add(payload_in_segment) {
                 if end_offset > total_length && total_length > 0 {
-                    return Err(AeroError::OverlappingSegmentOffset);
+                    return Err(AeroError::OverlappingSegmentOffset { payload: buf.to_vec() });
                 }
             } else {
-                return Err(AeroError::IntegerOverflowBoundary);
+                return Err(AeroError::IntegerOverflowBoundary { payload: buf.to_vec() });
             }
 
             // RFC 1858 §3.1 / RFC 3128 §2.1 Counter-Measure: First Fragment (offset == 0) must contain minimum L4 Transport Header (6 bytes)
             if segment_offset == 0 && (flags_byte & FLAG_MS_MASK) != 0 && payload_in_segment < 6 {
-                return Err(AeroError::OverlappingSegmentOffset);
+                return Err(AeroError::OverlappingSegmentOffset { payload: buf.to_vec() });
             }
 
             // RFC 1858 §3.2 Counter-Measure: Non-zero offset fragment (0 < offset < 6) attempting transport header overwrite
             if segment_offset > 0 && segment_offset < 6 {
-                return Err(AeroError::OverlappingSegmentOffset);
+                return Err(AeroError::OverlappingSegmentOffset { payload: buf.to_vec() });
             }
 
             Some(ClnpSegmentationHeader {
@@ -357,6 +372,7 @@ impl<'a> ClnpPdu<'a> {
         } else {
             None
         };
+
 
         // Options Part
         let options = &header_bytes[offset..];
@@ -591,15 +607,16 @@ impl ClnpFlowReassembly {
     pub fn add_fragment(&mut self, offset: u16, payload: &[u8]) -> Result<bool, AeroError> {
         let end_offset = match offset.checked_add(payload.len() as u16) {
             Some(e) if e <= self.total_length => e,
-            _ => return Err(AeroError::OverlappingSegmentOffset),
+            _ => return Err(AeroError::OverlappingSegmentOffset { payload: payload.to_vec() }),
         };
 
         // RFC 1858 Overlap Check: Reject if new segment [offset..end_offset] intersects any existing segment
         for &(existing_start, existing_end) in &self.received_segments {
             if offset < existing_end && end_offset > existing_start {
-                return Err(AeroError::OverlappingSegmentOffset); // OVERLAPPING FRAGMENT DETECTED!
+                return Err(AeroError::OverlappingSegmentOffset { payload: payload.to_vec() }); // OVERLAPPING FRAGMENT DETECTED!
             }
         }
+
 
         // Copy payload slice into reassembly buffer
         let start_idx = offset as usize;

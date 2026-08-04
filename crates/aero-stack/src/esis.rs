@@ -77,26 +77,32 @@ pub struct EsisPdu<'a> {
 impl<'a> EsisPdu<'a> {
     /// Parses an ES-IS PDU zero-copy from a raw byte slice.
     pub fn parse(buf: &'a [u8]) -> Result<Self, AeroError> {
+
         if buf.len() < MIN_ESIS_HEADER_LEN {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
 
         let nlpid = buf[OFFSET_NLPID];
         if nlpid != ESIS_NLPID {
-            return Err(AeroError::InvalidProtocolId(nlpid));
+            return Err(AeroError::InvalidProtocolId { id: nlpid, payload: buf.to_vec() });
         }
 
         let header_length = buf[OFFSET_HEADER_LEN];
         if (header_length as usize) < MIN_ESIS_HEADER_LEN || (header_length as usize) > buf.len() {
-            return Err(AeroError::InvalidHeaderLength);
+            return Err(AeroError::InvalidHeaderLength { payload: buf.to_vec() });
         }
 
         let version = buf[OFFSET_VERSION];
         if version != ESIS_VERSION {
-            return Err(AeroError::InvalidProtocolId(version));
+            return Err(AeroError::InvalidProtocolId { id: version, payload: buf.to_vec() });
         }
 
         let pdu_type = buf[OFFSET_PDU_TYPE] & PDU_TYPE_MASK;
+        let is_valid_pdu = matches!(pdu_type, pdu_type::ESH | pdu_type::ISH | pdu_type::RD);
+        if !is_valid_pdu {
+            return Err(AeroError::InvalidPduType { pdu_type, payload: buf.to_vec() });
+        }
+
         let holding_time = u16::from_be_bytes([buf[OFFSET_HOLDING_TIME], buf[OFFSET_HOLDING_TIME + 1]]);
         let checksum = u16::from_be_bytes([buf[OFFSET_CHECKSUM], buf[OFFSET_CHECKSUM + 1]]);
 
@@ -104,14 +110,14 @@ impl<'a> EsisPdu<'a> {
 
         // Verify checksum if not 0x0000
         if checksum != 0 && !verify_fletcher16(header_bytes) {
-            return Err(AeroError::ChecksumMismatch);
+            return Err(AeroError::ChecksumMismatch { payload: buf.to_vec() });
         }
 
         let mut offset = MIN_ESIS_HEADER_LEN;
         let source_or_system_id = match pdu_type {
             pdu_type::ESH => {
                 if offset >= header_bytes.len() {
-                    return Err(AeroError::BufferTooShort);
+                    return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
                 }
                 let num_addrs = header_bytes[offset];
                 offset += 1;
@@ -121,21 +127,21 @@ impl<'a> EsisPdu<'a> {
                     let addr_len = header_bytes[offset] as usize;
                     offset += 1;
                     if addr_len > MAX_NSAP_LEN || offset + addr_len > header_bytes.len() {
-                        return Err(AeroError::InvalidAddressLength);
+                        return Err(AeroError::InvalidAddressLength { payload: buf.to_vec() });
                     }
                     let addr = &header_bytes[offset..offset + addr_len];
                     offset += addr_len;
                     addr
                 }
             }
-            pdu_type::ISH => {
+            pdu_type::ISH | pdu_type::RD => {
                 if offset >= header_bytes.len() {
-                    return Err(AeroError::BufferTooShort);
+                    return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
                 }
                 let addr_len = header_bytes[offset] as usize;
                 offset += 1;
                 if addr_len > MAX_NSAP_LEN || offset + addr_len > header_bytes.len() {
-                    return Err(AeroError::InvalidAddressLength);
+                    return Err(AeroError::InvalidAddressLength { payload: buf.to_vec() });
                 }
                 let addr = &header_bytes[offset..offset + addr_len];
                 offset += addr_len;
@@ -157,6 +163,7 @@ impl<'a> EsisPdu<'a> {
             options,
         })
     }
+
 }
 
 /// Helper struct for constructing ES-IS PDUs.

@@ -63,12 +63,24 @@ pub const SHIFT_SUPERVISORY_TYPE: u8 = 2;
 pub mod sap {
     /// Null SAP (0x00) used for inactive or testing endpoints.
     pub const NULL_SAP: u8 = 0x00;
-    /// Global Broadcast SAP (0xFF).
-    pub const GLOBAL_SAP: u8 = 0xFF;
+    /// LLC Subnetwork Management SAP (0x02).
+    pub const LLC_MANAGEMENT_SAP: u8 = 0x02;
+    /// SNA Path Control SAP (0x04).
+    pub const SNA_SAP: u8 = 0x04;
+    /// IPv4 / DoD IP Protocol SAP (0x06).
+    pub const IP_SAP: u8 = 0x06;
+    /// PROWAY LAN SAP (0x0E).
+    pub const PROWAY_SAP: u8 = 0x0E;
+    /// Spanning Tree BPDU SAP (0x42).
+    pub const SPANNING_TREE_SAP: u8 = 0x42;
     /// Subnetwork Access Protocol (SNAP) SAP extension indicator (0xAA).
     pub const SNAP_SAP: u8 = 0xAA;
+    /// NetBIOS SAP (0xF0).
+    pub const NETBIOS_SAP: u8 = 0xF0;
     /// ISO Connectionless Network Service SAP (0xFE) for ISO 8473 CLNP and ISO 9542 ES-IS.
     pub const ISO_CLNS_SAP: u8 = 0xFE;
+    /// Global Broadcast SAP (0xFF).
+    pub const GLOBAL_SAP: u8 = 0xFF;
 }
 
 /// LLC Frame Type classification.
@@ -83,16 +95,16 @@ pub enum LlcFrameType {
         /// Poll/Final bit
         pf: bool,
     },
-    /// Supervisory frame (Connection-oriented flow control)
+    /// Supervisory frame (Control & acknowledgment)
     SFrame {
-        /// Supervisory function type (RR, RNR, REJ, SREJ)
+        /// Supervisory function type
         s_type: u8,
         /// Receive sequence number N(R)
         nr: u8,
         /// Poll/Final bit
         pf: bool,
     },
-    /// Unnumbered frame (Connectionless or control)
+    /// Unnumbered frame (Unacknowledged data / control)
     UFrame {
         /// Unnumbered function type
         u_type: u8,
@@ -129,12 +141,30 @@ impl<'a> LlcFrame<'a> {
     /// Parses an LLC frame zero-copy from a raw byte slice.
     pub fn parse(buf: &'a [u8]) -> Result<Self, AeroError> {
         if buf.len() < MIN_LLC_HEADER_LEN {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
 
         let dsap = buf[OFFSET_DSAP];
         let ssap = buf[OFFSET_SSAP];
         let control_byte_1 = buf[OFFSET_CONTROL];
+
+        let dsap_base = dsap & !0x01;
+        let is_valid_sap = matches!(
+            dsap_base,
+            sap::NULL_SAP
+                | sap::LLC_MANAGEMENT_SAP
+                | sap::SNA_SAP
+                | sap::IP_SAP
+                | sap::PROWAY_SAP
+                | sap::SPANNING_TREE_SAP
+                | sap::SNAP_SAP
+                | sap::NETBIOS_SAP
+                | sap::ISO_CLNS_SAP
+                | sap::GLOBAL_SAP
+        );
+        if !is_valid_sap {
+            return Err(AeroError::InvalidPduType { pdu_type: dsap, payload: buf.to_vec() });
+        }
 
         let (frame_type, header_len) = if (control_byte_1 & CONTROL_I_FRAME_MASK) == 0 {
             // I-frame (2 bytes control in 802.2 modulo 128, or 1 byte modulo 8)
@@ -164,11 +194,11 @@ impl<'a> LlcFrame<'a> {
 
         if is_snap {
             if rest.len() < SNAP_HEADER_LEN {
-                return Err(AeroError::BufferTooShort);
+                return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
             }
             let oui = match rest[..SNAP_OUI_LEN].try_into() {
                 Ok(arr) => arr,
-                Err(_) => return Err(AeroError::BufferTooShort),
+                Err(_) => return Err(AeroError::BufferTooShort { payload: buf.to_vec() }),
             };
             let protocol_id = u16::from_be_bytes([rest[3], rest[4]]);
             let payload = &rest[SNAP_HEADER_LEN..];
@@ -333,6 +363,7 @@ mod tests {
     #[test]
     fn test_llc_buffer_too_short() {
         let short_bytes = [0xFE, 0xFE];
-        assert_eq!(LlcFrame::parse(&short_bytes).unwrap_err(), AeroError::BufferTooShort);
+        assert_eq!(LlcFrame::parse(&short_bytes).unwrap_err(), AeroError::BufferTooShort { payload: short_bytes.to_vec() });
     }
+
 }

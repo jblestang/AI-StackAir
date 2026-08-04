@@ -198,7 +198,8 @@ fn test_full_pipeline_encapsulated_flood_attack_sustains_50mbps() {
     let rules = vec![
         RuleBuilder::allow(1)
             .layer(LAYER_L2_DATALINK)
-            .sap_or_nlpid(((sap::ISO_CLNS_SAP as u64) << 8) | (sap::ISO_CLNS_SAP as u64))
+            .sap_or_nlpid(sap::ISO_CLNS_SAP as u64)
+
             .build(),
         RuleBuilder::allow(2)
             .layer(LAYER_L3_NETWORK)

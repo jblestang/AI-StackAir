@@ -71,6 +71,8 @@ pub mod tpdu_code {
     pub const DT: u8 = 0xF0;
     /// Expedited Data TPDU Code (0x10).
     pub const ED: u8 = 0x10;
+    /// Data Acknowledgement TPDU Code (0x60).
+    pub const AK: u8 = 0x60;
     /// Expedited Data Ack TPDU Code (0x20).
     pub const EA: u8 = 0x20;
     /// Reject TPDU Code (0x50).
@@ -78,6 +80,7 @@ pub mod tpdu_code {
     /// Error TPDU Code (0x70).
     pub const ER: u8 = 0x70;
 }
+
 
 /// Standard ISO 8073 & ATN Parameter Option Codes.
 pub mod option_code {
@@ -245,24 +248,41 @@ impl<'a> CotpPdu<'a> {
     /// Parses a COTP TPDU zero-copy from raw byte slice.
     pub fn parse(buf: &'a [u8]) -> Result<Self, AeroError> {
         if buf.is_empty() {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
 
         let length_indicator = buf[OFFSET_LI];
         if (length_indicator as usize) >= buf.len() {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
 
         let header_len = (length_indicator as usize) + 1;
         let header_bytes = &buf[1..header_len];
 
         if header_bytes.is_empty() {
-            return Err(AeroError::BufferTooShort);
+            return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
         }
 
         let raw_code = header_bytes[OFFSET_CODE_CREDIT];
         let tpdu_code = raw_code & TPDU_CODE_MASK;
         let credit = raw_code & CREDIT_MASK;
+
+        let is_valid_tpdu = matches!(
+            tpdu_code,
+            tpdu_code::CR
+                | tpdu_code::CC
+                | tpdu_code::DR
+                | tpdu_code::DC
+                | tpdu_code::DT
+                | tpdu_code::ED
+                | tpdu_code::AK
+                | tpdu_code::EA
+                | tpdu_code::RJ
+                | tpdu_code::ER
+        );
+        if !is_valid_tpdu {
+            return Err(AeroError::InvalidPduType { pdu_type: tpdu_code, payload: buf.to_vec() });
+        }
 
         let mut dst_ref = 0u16;
         let mut src_ref = 0u16;
@@ -274,7 +294,7 @@ impl<'a> CotpPdu<'a> {
         match tpdu_code {
             tpdu_code::CR | tpdu_code::CC => {
                 if header_bytes.len() < MIN_HEADER_LEN_CR_CC {
-                    return Err(AeroError::BufferTooShort);
+                    return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
                 }
                 dst_ref = u16::from_be_bytes([header_bytes[OFFSET_DST_REF], header_bytes[OFFSET_DST_REF + 1]]);
                 src_ref = u16::from_be_bytes([header_bytes[OFFSET_SRC_REF], header_bytes[OFFSET_SRC_REF + 1]]);
@@ -285,13 +305,13 @@ impl<'a> CotpPdu<'a> {
                     2 => CotpClass::Class2,
                     3 => CotpClass::Class3,
                     4 => CotpClass::Class4,
-                    _ => return Err(AeroError::InvalidPduType(class_byte)),
+                    _ => return Err(AeroError::InvalidPduType { pdu_type: class_byte, payload: buf.to_vec() }),
                 };
                 param_offset = MIN_HEADER_LEN_CR_CC;
             }
             tpdu_code::DR => {
                 if header_bytes.len() < MIN_HEADER_LEN_DR {
-                    return Err(AeroError::BufferTooShort);
+                    return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
                 }
                 dst_ref = u16::from_be_bytes([header_bytes[OFFSET_DST_REF], header_bytes[OFFSET_DST_REF + 1]]);
                 src_ref = u16::from_be_bytes([header_bytes[OFFSET_SRC_REF], header_bytes[OFFSET_SRC_REF + 1]]);
@@ -299,7 +319,7 @@ impl<'a> CotpPdu<'a> {
             }
             tpdu_code::DC => {
                 if header_bytes.len() < MIN_HEADER_LEN_DC {
-                    return Err(AeroError::BufferTooShort);
+                    return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
                 }
                 dst_ref = u16::from_be_bytes([header_bytes[OFFSET_DST_REF], header_bytes[OFFSET_DST_REF + 1]]);
                 src_ref = u16::from_be_bytes([header_bytes[OFFSET_SRC_REF], header_bytes[OFFSET_SRC_REF + 1]]);
@@ -307,7 +327,7 @@ impl<'a> CotpPdu<'a> {
             }
             tpdu_code::DT => {
                 if header_bytes.len() < MIN_HEADER_LEN_DT_CLASS0 {
-                    return Err(AeroError::BufferTooShort);
+                    return Err(AeroError::BufferTooShort { payload: buf.to_vec() });
                 }
                 if header_bytes.len() >= MIN_HEADER_LEN_DT_CLASS4 {
                     dst_ref = u16::from_be_bytes([header_bytes[OFFSET_DST_REF], header_bytes[OFFSET_DST_REF + 1]]);
@@ -323,13 +343,15 @@ impl<'a> CotpPdu<'a> {
                     param_offset = MIN_HEADER_LEN_DT_CLASS0;
                 }
             }
-            _ => {
+            tpdu_code::ED | tpdu_code::AK | tpdu_code::EA | tpdu_code::RJ | tpdu_code::ER => {
                 if header_bytes.len() >= MIN_HEADER_LEN_GENERIC {
                     dst_ref = u16::from_be_bytes([header_bytes[OFFSET_DST_REF], header_bytes[OFFSET_DST_REF + 1]]);
                     param_offset = MIN_HEADER_LEN_GENERIC;
                 }
             }
+            _ => return Err(AeroError::InvalidPduType { pdu_type: tpdu_code, payload: buf.to_vec() }),
         }
+
 
         let parameters = if param_offset < header_bytes.len() {
             &header_bytes[param_offset..]

@@ -24,7 +24,7 @@ fn test_teardrop_clnp_overlapping_offsets_denied() {
     let result = ClnpPdu::parse(&raw);
 
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), AeroError::OverlappingSegmentOffset);
+    assert!(matches!(result.unwrap_err(), AeroError::OverlappingSegmentOffset { .. }));
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn test_teardrop_clnp_segment_len_smaller_than_header_len_denied() {
 
     let result = ClnpPdu::parse(&raw);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), AeroError::InvalidHeaderLength);
+    assert!(matches!(result.unwrap_err(), AeroError::InvalidHeaderLength { .. }));
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn test_teardrop_cotp_length_indicator_overflow_denied() {
 
     let result = CotpPdu::parse(&raw);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), AeroError::BufferTooShort);
+    assert!(matches!(result.unwrap_err(), AeroError::BufferTooShort { .. }));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn test_teardrop_esis_address_length_overflow_denied() {
 
     let result = EsisPdu::parse(&raw);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), AeroError::InvalidAddressLength);
+    assert!(matches!(result.unwrap_err(), AeroError::InvalidAddressLength { .. }));
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn test_rfc1858_first_fragment_min_header_requirement_denied() {
     let result = ClnpPdu::parse(&raw);
 
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), AeroError::OverlappingSegmentOffset);
+    assert!(matches!(result.unwrap_err(), AeroError::OverlappingSegmentOffset { .. }));
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn test_rfc1858_non_zero_offset_l4_overwrite_prohibited() {
     let result = ClnpPdu::parse(&raw);
 
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), AeroError::OverlappingSegmentOffset);
+    assert!(matches!(result.unwrap_err(), AeroError::OverlappingSegmentOffset { .. }));
 }
 
 #[test]
@@ -207,10 +207,11 @@ fn test_stateful_reassembly_overlapping_fragments_denied() {
     let res2 = reassembler.add_fragment(40, &frag2);
 
     assert!(res2.is_err());
-    assert_eq!(res2.unwrap_err(), AeroError::OverlappingSegmentOffset);
+    assert!(matches!(res2.unwrap_err(), AeroError::OverlappingSegmentOffset { .. }));
 
     // 3. Add Valid Non-Overlapping Fragment 2 [50..100] -> Complete!
     let frag3 = vec![0x33; 50];
     let res3 = reassembler.add_fragment(50, &frag3).unwrap();
     assert!(res3); // Reassembly complete without overlap!
 }
+

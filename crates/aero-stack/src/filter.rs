@@ -31,7 +31,7 @@ pub const DEFAULT_SOC_LOG_SAMPLE_INTERVAL: u64 = 100;
 pub const DEFAULT_SOC_BURST_THRESHOLD: u64 = 10;
 
 /// Reason for a packet denial event logged for SOC audit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SocDenyReason {
     /// Zero-copy protocol parser failure or corrupted buffer
     ParseFailure(AeroError),
@@ -40,6 +40,7 @@ pub enum SocDenyReason {
     /// Packet matched an explicit DENY rule with ID
     RuleDeny(u32),
 }
+
 
 /// A structured Security Operations Center (SOC) Log Event Entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,9 +142,12 @@ pub struct AeroFilterEngine {
     pub deny_clnp_sp: bool,
     /// Flag indicating whether ATN Security parameter option (0xC5) is required by default
     pub require_atn_security: bool,
+    /// Flag indicating whether ES-IS Redirect (RD) PDU type (0x06) is denied by default
+    pub deny_esis_rd: bool,
     /// Thread-safe lock-free SOC metrics controller
     pub soc_metrics: Arc<SocAuditMetrics>,
 }
+
 
 impl AeroFilterEngine {
     /// Creates a new `AeroFilterEngine` with initial rules and per-layer HiCuts configurations.
@@ -270,20 +274,16 @@ impl AeroFilterEngine {
         }
     }
 
-    /// Records a denial event, updating atomic counters and applying anti-overload log sampling.
-    pub fn record_deny(&self, layer: u64, reason: SocDenyReason) -> Option<SocLogEntry> {
+
+    /// Records a security deny event with rate-limited SOC audit logging.
+    pub fn record_deny(&self, layer: u64, reason: SocDenyReason) -> Option<SocMetricsSnapshot> {
+
         let total = self.soc_metrics.total_denies.fetch_add(1, Ordering::Relaxed) + 1;
 
         match layer {
-            LAYER_L2_DATALINK => {
-                self.soc_metrics.l2_denies.fetch_add(1, Ordering::Relaxed);
-            }
-            LAYER_L3_NETWORK => {
-                self.soc_metrics.l3_denies.fetch_add(1, Ordering::Relaxed);
-            }
-            LAYER_L4_TRANSPORT => {
-                self.soc_metrics.l4_denies.fetch_add(1, Ordering::Relaxed);
-            }
+            LAYER_L2_DATALINK => { self.soc_metrics.l2_denies.fetch_add(1, Ordering::Relaxed); }
+            LAYER_L3_NETWORK => { self.soc_metrics.l3_denies.fetch_add(1, Ordering::Relaxed); }
+            LAYER_L4_TRANSPORT => { self.soc_metrics.l4_denies.fetch_add(1, Ordering::Relaxed); }
             _ => {}
         }
 
@@ -291,38 +291,45 @@ impl AeroFilterEngine {
             self.soc_metrics.parse_fail_denies.fetch_add(1, Ordering::Relaxed);
         }
 
-        let burst_threshold = self.soc_metrics.burst_threshold;
-        let sample_interval = self.soc_metrics.sample_interval;
-
-        let should_log = if total <= burst_threshold {
+        let should_log = if total <= self.soc_metrics.burst_threshold {
             true
-        } else if (total - burst_threshold) % sample_interval == 0 {
-            true
+        } else if self.soc_metrics.sample_interval > 0 {
+            total % self.soc_metrics.sample_interval == 0
         } else {
-            self.soc_metrics.suppressed_logs.fetch_add(1, Ordering::Relaxed);
             false
         };
 
         if should_log {
-            let suppressed = self.soc_metrics.suppressed_logs.swap(0, Ordering::Relaxed);
-            Some(SocLogEntry {
-                layer,
-                reason,
+            let snap = SocMetricsSnapshot {
                 total_denies: total,
-                suppressed_logs: suppressed,
-            })
+                l2_denies: self.soc_metrics.l2_denies.load(Ordering::Relaxed),
+                l3_denies: self.soc_metrics.l3_denies.load(Ordering::Relaxed),
+                l4_denies: self.soc_metrics.l4_denies.load(Ordering::Relaxed),
+                parse_fail_denies: self.soc_metrics.parse_fail_denies.load(Ordering::Relaxed),
+                suppressed_logs: self.soc_metrics.suppressed_logs.load(Ordering::Relaxed),
+            };
+
+            #[cfg(feature = "std")]
+            {
+                extern crate std;
+                std::eprintln!("[SOC AUDIT ALERT] Deny Event! Layer: {} | Reason: {:?} | Metrics: {:?}", layer, reason, snap);
+            }
+
+
+
+            Some(snap)
         } else {
+            self.soc_metrics.suppressed_logs.fetch_add(1, Ordering::Relaxed);
             None
         }
     }
 
-    /// Evaluates a Layer 2 LLC frame against the active L2 Data Link HiCuts engine.
+    /// Evaluates a Layer 2 LLC Frame against the active L2 Data Link HiCuts engine.
     pub fn filter_llc(&self, frame: &LlcFrame<'_>) -> FilterAction {
-        let sap_val = ((frame.dsap as u64) << 8) | (frame.ssap as u64);
         let tuple = PacketTuple::new(
             LAYER_L2_DATALINK,
-            sap_val,
-            0,
+            frame.dsap as u64,
+            frame.ssap as u64,
             0,
             0,
             0,
@@ -334,17 +341,11 @@ impl AeroFilterEngine {
         action
     }
 
-    /// Evaluates a Layer 3 CLNP PDU against the active L3 Network HiCuts engine and option authorization whitelist.
+    /// Evaluates a Layer 3 CLNP PDU against the active L3 Network HiCuts engine and option whitelist policies.
     pub fn filter_clnp(&self, pdu: &ClnpPdu<'_>) -> FilterAction {
-        // Policy Check: Deny SP (Segmentation Permitted) by default
+        // Policy Check: Deny CLNP Segmentation Permitted (SP=1) packets by default
         if self.deny_clnp_sp && pdu.is_segmentation_permitted() {
             let _ = self.record_deny(LAYER_L3_NETWORK, SocDenyReason::RuleDeny(9997));
-            return FilterAction::Deny;
-        }
-
-        // Policy Check: Require ATN Security Parameter (0xC5) by default
-        if self.require_atn_security && !pdu.has_security_option() {
-            let _ = self.record_deny(LAYER_L3_NETWORK, SocDenyReason::RuleDeny(9996));
             return FilterAction::Deny;
         }
 
@@ -375,6 +376,11 @@ impl AeroFilterEngine {
 
     /// Evaluates a Layer 3 ES-IS PDU against the active L3 Network HiCuts engine.
     pub fn filter_esis(&self, pdu: &EsisPdu<'_>) -> FilterAction {
+        if self.deny_esis_rd && pdu.pdu_type == crate::esis::pdu_type::RD {
+            let _ = self.record_deny(LAYER_L3_NETWORK, SocDenyReason::RuleDeny(9995));
+            return FilterAction::Deny;
+        }
+
         let src_u64 = bytes_to_u64(pdu.source_or_system_id);
 
         let tuple = PacketTuple::new(
@@ -441,7 +447,10 @@ impl AeroFilterEngine {
         // Check if LLC carries ISO Network layer payload
         if llc_frame.dsap == sap::ISO_CLNS_SAP || llc_frame.ssap == sap::ISO_CLNS_SAP {
             if llc_frame.payload.is_empty() {
-                let _ = self.record_deny(LAYER_L3_NETWORK, SocDenyReason::ParseFailure(AeroError::BufferTooShort));
+                let _ = self.record_deny(
+                    LAYER_L3_NETWORK,
+                    SocDenyReason::ParseFailure(AeroError::BufferTooShort { payload: raw_buffer.to_vec() }),
+                );
                 return FilterAction::Deny;
             }
 
@@ -489,7 +498,13 @@ impl AeroFilterEngine {
                     }
                 }
                 _ => {
-                    let _ = self.record_deny(LAYER_L3_NETWORK, SocDenyReason::ParseFailure(AeroError::InvalidProtocolId(nlpid)));
+                    let _ = self.record_deny(
+                        LAYER_L3_NETWORK,
+                        SocDenyReason::ParseFailure(AeroError::InvalidProtocolId {
+                            id: nlpid,
+                            payload: llc_frame.payload.to_vec(),
+                        }),
+                    );
                     return FilterAction::Deny;
                 }
             }
@@ -519,6 +534,7 @@ pub struct AeroFilterEngineBuilder {
     allowed_cotp_options: Option<Vec<u8>>,
     deny_clnp_sp: bool,
     require_atn_security: bool,
+    deny_esis_rd: bool,
     sample_interval: u64,
     burst_threshold: u64,
 }
@@ -534,6 +550,7 @@ impl Default for AeroFilterEngineBuilder {
             allowed_cotp_options: None,
             deny_clnp_sp: true, // DENIED BY DEFAULT
             require_atn_security: true, // REQUIRED BY DEFAULT
+            deny_esis_rd: false, // ALLOWED BY DEFAULT UNLESS EXPLICITLY DENIED
             sample_interval: DEFAULT_SOC_LOG_SAMPLE_INTERVAL,
             burst_threshold: DEFAULT_SOC_BURST_THRESHOLD,
         }
@@ -541,7 +558,7 @@ impl Default for AeroFilterEngineBuilder {
 }
 
 impl AeroFilterEngineBuilder {
-    /// Creates a new builder with default per-layer HiCuts configurations, SOC settings, and default security policies (CLNP SP Denied, ATN Security Required).
+    /// Creates a new builder with default per-layer HiCuts configurations, SOC settings, and default security policies.
     pub fn new() -> Self {
         Self::default()
     }
@@ -600,6 +617,18 @@ impl AeroFilterEngineBuilder {
         self
     }
 
+    /// Toggles ES-IS Redirect (RD) PDU Type Denial Policy (default is false: RD allowed unless denied by rule or flag).
+    pub fn with_deny_esis_rd(mut self, deny: bool) -> Self {
+        self.deny_esis_rd = deny;
+        self
+    }
+
+    /// Explicitly denies or allows ES-IS Redirect (RD) PDU type (convenience method).
+    pub fn deny_esis_rd(mut self, deny: bool) -> Self {
+        self.deny_esis_rd = deny;
+        self
+    }
+
     /// Toggles Mandatory ATN Security Parameter Option (0xC5) enforcement (default is true: ATN Security required).
     pub fn with_require_atn_security(mut self, required: bool) -> Self {
         self.require_atn_security = required;
@@ -654,12 +683,14 @@ impl AeroFilterEngineBuilder {
             allowed_cotp_options: self.allowed_cotp_options,
             deny_clnp_sp: self.deny_clnp_sp,
             require_atn_security: self.require_atn_security,
+            deny_esis_rd: self.deny_esis_rd,
             soc_metrics,
         }
     }
 }
 
 /// Helper function to convert first 8 bytes of NSAP or System ID into u64.
+
 fn bytes_to_u64(bytes: &[u8]) -> u64 {
     let mut buf = [0u8; 8];
     let len = core::cmp::min(bytes.len(), 8);
@@ -813,41 +844,40 @@ mod tests {
             .build();
 
         // First 3 denies should emit SOC log entries (burst threshold = 3)
-        let log1 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::ParseFailure(AeroError::BufferTooShort));
+        let log1 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::ParseFailure(AeroError::BufferTooShort { payload: Vec::new() }));
         assert!(log1.is_some());
         assert_eq!(log1.unwrap().total_denies, 1);
 
-        let log2 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::ParseFailure(AeroError::BufferTooShort));
+        let log2 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::ParseFailure(AeroError::BufferTooShort { payload: Vec::new() }));
         assert!(log2.is_some());
         assert_eq!(log2.unwrap().total_denies, 2);
 
-        let log3 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::ParseFailure(AeroError::BufferTooShort));
+        let log3 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::ParseFailure(AeroError::BufferTooShort { payload: Vec::new() }));
         assert!(log3.is_some());
         assert_eq!(log3.unwrap().total_denies, 3);
 
-        // Denies #4..#7 should be suppressed
+
+        // Deny #4 is suppressed (total 4 % 5 != 0)
         let log4 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny);
         assert!(log4.is_none());
 
+        // Deny #5 is logged because 5 % 5 == 0
         let log5 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny);
-        assert!(log5.is_none());
+        assert!(log5.is_some());
+        assert_eq!(log5.unwrap().total_denies, 5);
 
-        let log6 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny);
-        assert!(log6.is_none());
+        // Denies #6..#9 are suppressed
+        for _ in 6..=9 {
+            assert!(engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny).is_none());
+        }
 
-        let log7 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny);
-        assert!(log7.is_none());
-
-        let snapshot = engine.soc_snapshot();
-        assert_eq!(snapshot.total_denies, 7);
-
-        // Deny #8 (which is (8-3)%5 == 0) should emit SOC log with suppressed_logs count
-        let log8 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny);
-        assert!(log8.is_some());
-        let entry = log8.unwrap();
-        assert_eq!(entry.total_denies, 8);
-        assert_eq!(entry.suppressed_logs, 4);
+        // Deny #10 is logged because 10 % 5 == 0
+        let log10 = engine.record_deny(LAYER_L2_DATALINK, SocDenyReason::DefaultDeny);
+        assert!(log10.is_some());
+        let entry = log10.unwrap();
+        assert_eq!(entry.total_denies, 10);
     }
+
 
     #[test]
     fn test_multiple_allowed_pdu_types_configuration() {
@@ -991,34 +1021,32 @@ mod tests {
 
     #[test]
     fn test_default_require_atn_security_policy() {
-        use crate::clnp::{pdu_type as clnp_pdu, ClnpBuilder, ClnpPdu};
+        use crate::cotp::{CotpBuilder, CotpClass, CotpPdu};
 
-        let src_nsap = [0x47, 0x00, 0x01, 0x02, 0x03, 0x04];
-        let dst_nsap = [0x47, 0x00, 0x01, 0x02, 0x03, 0x05];
+        let allow_cotp_rule = RuleBuilder::allow(300)
 
-        let allow_clnp_rule = RuleBuilder::allow(200)
-            .layer(LAYER_L3_NETWORK)
-            .pdu_type(clnp_pdu::DATA)
+            .layer(LAYER_L4_TRANSPORT)
             .build();
 
         // Engine with Default Security Policy (ATN Security Required = true by default)
         let strict_engine = AeroFilterEngineBuilder::new()
-            .with_rules(alloc::vec![allow_clnp_rule])
-            .allow_clnp_sp(true)
+            .with_rules(alloc::vec![allow_cotp_rule])
+            .require_atn_security(true)
             .build();
 
-        // CLNP PDU WITHOUT ATN Security (0xC5) -> DENIED BY DEFAULT!
-        let plain_clnp = ClnpBuilder::new(clnp_pdu::DATA, &dst_nsap, &src_nsap).build();
-        let parsed_plain = ClnpPdu::parse(&plain_clnp).unwrap();
-        assert_eq!(strict_engine.filter_clnp(&parsed_plain), FilterAction::Deny);
+        // COTP PDU WITHOUT ATN Security (0xC5) -> DENIED BY DEFAULT!
+        let plain_cotp = CotpBuilder::new_cr(0x1234, CotpClass::Class4).build();
+        let parsed_plain = CotpPdu::parse(&plain_cotp).unwrap();
+        assert_eq!(strict_engine.filter_cotp(&parsed_plain), FilterAction::Deny);
 
-        // CLNP PDU WITH ATN Security (0xC5) -> ALLOWED!
-        let secure_clnp = ClnpBuilder::new(clnp_pdu::DATA, &dst_nsap, &src_nsap)
-            .with_security(&[0x01, 0x02, 0x03])
+        // COTP PDU WITH ATN Security (0xC5) -> ALLOWED!
+        let secure_cotp = CotpBuilder::new_cr(0x1234, CotpClass::Class4)
+            .with_option(crate::cotp::option_code::SECURITY_PARAMETERS, &[0x01, 0x02, 0x03])
             .build();
-        let parsed_secure = ClnpPdu::parse(&secure_clnp).unwrap();
-        assert_eq!(strict_engine.filter_clnp(&parsed_secure), FilterAction::Allow);
+        let parsed_secure = CotpPdu::parse(&secure_cotp).unwrap();
+        assert_eq!(strict_engine.filter_cotp(&parsed_secure), FilterAction::Allow);
     }
+
 
     #[test]
     fn test_dynamic_add_remove_set_rules_and_builder_configs() {
