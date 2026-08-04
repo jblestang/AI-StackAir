@@ -479,6 +479,12 @@ impl CotpBuilder {
         }
     }
 
+    /// Configures the COTP protocol class (Class 0 .. Class 4).
+    pub fn with_class(mut self, class: CotpClass) -> Self {
+        self.class = class;
+        self
+    }
+
     /// Appends a raw TLV parameter option to this COTP TPDU.
     pub fn with_option(mut self, code: u8, value: &[u8]) -> Self {
         self.parameters.push(code);
