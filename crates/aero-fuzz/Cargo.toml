@@ -1,0 +1,13 @@
+[package]
+name = "aero-fuzz"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Structure-aware / Oriented Fuzzing engine and harnesses for AI-StackAir."
+
+[dependencies]
+aero-stack = { path = "../aero-stack" }
+rand = { version = "0.8", default-features = false, features = ["small_rng"] }
+
+[dev-dependencies]

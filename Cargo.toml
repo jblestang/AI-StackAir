@@ -5,7 +5,9 @@ members = [
     "crates/aero-cli",
     "crates/aero-injector",
     "crates/aero-bench",
+    "crates/aero-fuzz",
 ]
+
 
 [workspace.package]
 version = "0.1.0"

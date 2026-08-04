@@ -21,6 +21,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-fuzz"
+version = "0.1.0"
+dependencies = [
+ "aero-stack",
+ "rand",
+]
+
+[[package]]
 name = "aero-injector"
 version = "0.1.0"
 dependencies = [
